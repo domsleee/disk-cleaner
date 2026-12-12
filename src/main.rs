@@ -1,7 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod background_query;
+mod cli;
 mod deleter;
+mod labels;
 
 use disk_cleaner::{categories, category_worker, icons, scanner, tree, treemap, ui};
 
@@ -259,7 +261,10 @@ fn dunce_simplified(p: &std::path::Path) -> PathBuf {
 }
 
 fn print_help() {
-    eprintln!("Usage: disk-cleaner [OPTIONS] [PATH]");
+    eprintln!("Usage: disk-cleaner scan [PATH] [OPTIONS]");
+    eprintln!("       disk-cleaner [OPTIONS] [PATH]");
+    eprintln!();
+    eprintln!("  scan --help    Terminal scan with private names hidden by default");
     eprintln!();
     eprintln!("Arguments:");
     eprintln!("  [PATH]  Directory to scan on launch");
@@ -316,6 +321,21 @@ fn relaunch_elevated(_scan_path: &std::path::Path) -> Result<(), String> {
 }
 
 fn main() -> eframe::Result {
+    // The Windows release uses the GUI subsystem. Reuse a calling terminal
+    // for commands without creating a console for normal desktop launches.
+    #[cfg(all(windows, not(debug_assertions)))]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|s| s == "scan" || s == "--help" || s == "-h")
+    {
+        use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+        unsafe {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("scan")) {
+        std::process::exit(cli::run(std::env::args_os().skip(2)));
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut initial_path: Option<PathBuf> = None;
     let mut screenshot_prefix: Option<String> = None;

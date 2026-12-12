@@ -434,9 +434,17 @@ impl ScanProgress {
 }
 
 #[cfg(target_os = "windows")]
+static FALLBACK_LOGGING: OnceLock<bool> = OnceLock::new();
+
+/// Call before the first scan when diagnostic paths must stay out of stderr.
+#[cfg(target_os = "windows")]
+pub fn disable_fallback_logging() {
+    let _ = FALLBACK_LOGGING.set(false);
+}
+
+#[cfg(target_os = "windows")]
 fn windows_fallback_logging_enabled() -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
+    *FALLBACK_LOGGING.get_or_init(|| {
         std::env::var("DISK_CLEANER_LOG_WINDOWS_FALLBACKS").is_ok_and(|value| value != "0")
     })
 }

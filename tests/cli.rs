@@ -39,6 +39,7 @@ fn fixture() -> (TempDir, TempDir) {
         .tempdir()
         .unwrap();
     fs::create_dir_all(root.path().join("client-a/node_modules/inside/dist")).unwrap();
+    fs::write(root.path().join("client-a/package.json"), "{}").unwrap();
     fs::write(
         root.path().join("client-a/node_modules/secret.png"),
         vec![1u8; 32768],
@@ -152,24 +153,94 @@ fn private_session_rejects_disclosure_and_changing_the_root() {
     let (home, root) = fixture();
     let initial = scan(home.path(), root.path(), &["--private"]);
     let id = initial["items"][0]["id"].as_str().unwrap();
-    for query in ["--rust-names", &format!("--reveal {id}"), "private-path"] {
-        let mut child = cli(home.path(), root.path())
-            .args(["--session", "--private"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        writeln!(child.stdin.take().unwrap(), "{query}").unwrap();
-        let out = child.wait_with_output().unwrap();
-        assert_eq!(out.status.code(), Some(2));
-        assert_eq!(
-            serde_json::from_slice::<Value>(&out.stdout).unwrap(),
-            initial
-        );
-        let error: Value = serde_json::from_slice(&out.stderr).unwrap();
-        assert!(!error.to_string().contains(query));
+    let mut child = cli(home.path(), root.path())
+        .args(["--session", "--private"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let queries =
+        format!("--rust-names\n--reveal {id}\nprivate-path\n--inside invalid\n\n--json\n");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(queries.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success() && out.stderr.is_empty());
+    let replies: Vec<Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 6);
+    assert_eq!(replies[0], initial);
+    for error in &replies[1..5] {
+        assert!(error["error"].is_string());
+        assert!(!error.to_string().contains("private-path"));
+        assert!(error.get("items").is_none());
     }
+    assert_eq!(replies[5], initial);
+}
+
+#[test]
+fn candidates_skip_installed_software_and_ambiguous_folders() {
+    let home = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    for prefix in [
+        "X.app/Contents/Resources/app",
+        "Program Files/App",
+        "tools/lib",
+        "AppData/Local/Programs/App",
+    ] {
+        let project = root.path().join(prefix);
+        fs::create_dir_all(project.join("node_modules")).unwrap();
+        fs::write(project.join("package.json"), "{}").unwrap();
+    }
+    for dir in [
+        "Documents/build",
+        "tool/dist",
+        "unknown/target",
+        ".gradle/init.d",
+        "user/node_modules",
+    ] {
+        fs::create_dir_all(root.path().join(dir)).unwrap();
+    }
+    fs::write(root.path().join(".gradle/gradle.properties"), "private").unwrap();
+    let candidates = |dir: &Path| scan(home.path(), dir, &["--candidates"]);
+    assert_eq!(candidates(root.path())["matched"], 0);
+    assert_eq!(
+        candidates(&root.path().join("X.app/Contents/Resources/app"))["matched"],
+        0
+    );
+    fs::create_dir_all(root.path().join(".gradle/caches")).unwrap();
+    fs::create_dir_all(root.path().join(".gradle/wrapper/dists")).unwrap();
+    fs::write(root.path().join("tool/package.json"), "{}").unwrap();
+    let data = candidates(root.path());
+    assert_eq!(data["matched"], 3);
+    for expected in [
+        "Gradle caches",
+        "Gradle distributions",
+        "Possible build output",
+    ] {
+        assert!(
+            data["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["category"] == expected)
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn key_uses_the_selected_windows_profile() {
+    let (home, root) = fixture();
+    scan(home.path(), root.path(), &[]);
+    assert!(home.path().join("disk-cleaner/scan-id.key").is_file());
 }
 
 #[test]

@@ -28,23 +28,42 @@ A fast, native cross-platform desktop app to visualize disk usage and clean up l
 usage without deleting files. With no path, it scans the current directory.
 Use the regular `disk-cleaner [PATH]` command for the desktop app.
 
+From this checkout, install the command with
+`cargo install --path . --locked --bin disk-cleaner --features windows-console`.
+This puts the binary in Cargo's bin directory, usually `~/.cargo/bin`.
+The console feature only affects Windows builds. For packaged builds that
+include the CLI, add the Windows zip's `cli` directory to PATH or use the
+Linux executable directly. On macOS the executable inside the installed app
+is `/Applications/Disk Cleaner.app/Contents/MacOS/disk-cleaner`.
+
 ```sh
 disk-cleaner scan "$HOME"                       # Largest immediate children
 disk-cleaner scan "$HOME" --candidates --json   # Recognized tool and build folders
 disk-cleaner scan "$HOME" --files --limit 10    # Largest files at any depth
 ```
 
-For a whole-drive scan on macOS, pass `/`. To get the largest top-level
-items and cleanup candidates from a single scan, run
+For the startup drive on macOS or Linux, pass `/`. A Linux root scan skips
+nested mounts, including virtual filesystems. Scan a separate mount explicitly
+to include it. On macOS, privacy controls may prompt for access or omit
+protected folders and increase the read error count.
+
+To get top-level items and cleanup candidates from a single scan, run
 
 ```sh
 printf '%s\n' '--candidates' | disk-cleaner scan / --session --private
 ```
 
+In PowerShell, use the console executable and specify the drive root.
+
+```powershell
+'--candidates' | disk-cleaner scan "$env:SystemDrive\" --session --private
+```
+
 `--session` prints the first JSON report and keeps the tree in memory.
 Send one line of flags at a time on standard input, such as `--inside ID`.
-Each line returns one JSON report for the original snapshot. Close the input
-to end the session. Start a new scan to see changes on disk.
+Each nonempty line returns one report or a JSON error. After an invalid
+query the same snapshot remains available. Close the input to end the
+session. Start a new scan to see changes on disk.
 
 Each row has a local ID. Use the same scan root for follow-ups. Replace
 `ID` below with an ID from the first command.
@@ -71,15 +90,25 @@ To enable this preference for your account, put `{"rust_names":true}` in
 names hidden. Use `--private` to suppress all names and reject explicit
 reveal options. At session startup it applies to every subsequent query.
 
+The local directory for `scan.json` and `scan-id.key` depends on the OS.
+
+- macOS uses `~/Library/Application Support/disk-cleaner/`.
+- Linux uses `$XDG_DATA_HOME/disk-cleaner/` or `~/.local/share/disk-cleaner/`.
+- Windows uses `%LOCALAPPDATA%\disk-cleaner\`.
+
+Run as your normal user. On Unix, the ID key must belong to your account
+and have private permissions (mode `0600`).
+
 `--json` returns `version`, `total_bytes` for the scanned folder, `matched`,
 `truncated`, `read_errors` and `items`. A nonzero `read_errors` means the
 scan encountered read failures anywhere under the root and totals may be
 incomplete. `truncated` indicates that the report exceeded the item limit
 (20 by default). Each item has an ID, parent ID, type, category and byte
 count. Directories include a child count.
-Candidate folders are identified by naming conventions and can contain
-valuable data. Their sizes are estimates for review. Inaccessible files
-can be missing. Invalid requests exit with code 2 and write an error to stderr.
+Candidate folders are identified by naming conventions and project markers.
+They can contain valuable data, including tracked files. Verify each folder
+before deciding what to remove. Invalid startup arguments exit with code 2
+and write an error to stderr.
 
 The CLI stores one random key in the user's local application data directory
 under `disk-cleaner/scan-id.key`. It stores no scan history or list of paths.
@@ -100,7 +129,7 @@ Download the latest release for your platform:
 
 > **macOS note:** The app is not notarized. On first launch, right-click the app and select "Open" to bypass Gatekeeper.
 
-Or build from source (requires Rust 1.70+):
+Or build from source with Rust 1.92 or newer.
 
 ```sh
 git clone https://github.com/domsleee/disk-cleaner.git

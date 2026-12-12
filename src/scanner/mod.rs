@@ -522,7 +522,36 @@ fn platform_skip_paths(root: &Path) -> HashSet<PathBuf> {
     skip
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+fn platform_skip_paths(root: &Path) -> HashSet<PathBuf> {
+    // A scan of / should not walk virtual filesystems, other drives, bind
+    // mounts or mounted snap images. Explicitly selected mounts still work.
+    if root != Path::new("/") {
+        return HashSet::new();
+    }
+    let mut skip: HashSet<_> = ["/proc", "/sys", "/dev", "/run", "/snap"]
+        .into_iter()
+        .map(PathBuf::from)
+        .collect();
+    if let Ok(bytes) = std::fs::read("/proc/self/mountinfo") {
+        for line in String::from_utf8_lossy(&bytes).lines() {
+            if let Some(mount) = line.split_ascii_whitespace().nth(4)
+                && mount != "/"
+            {
+                skip.insert(PathBuf::from(
+                    mount
+                        .replace("\\040", " ")
+                        .replace("\\011", "\t")
+                        .replace("\\012", "\n")
+                        .replace("\\134", "\\"),
+                ));
+            }
+        }
+    }
+    skip
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn platform_skip_paths(_root: &Path) -> HashSet<PathBuf> {
     HashSet::new()
 }
@@ -805,6 +834,16 @@ fn walk_dir(dir: &Path, progress: &Arc<ScanProgress>, skip: &Arc<HashSet<PathBuf
 mod tests {
     use super::*;
     use std::fs;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_root_scan_excludes_nested_mounts() {
+        let skip = platform_skip_paths(Path::new("/"));
+        assert!(skip.contains(Path::new("/proc")));
+        assert!(skip.contains(Path::new("/sys")));
+        assert!(!skip.contains(Path::new("/")));
+        assert!(platform_skip_paths(Path::new("/proc")).is_empty());
+    }
 
     #[cfg(not(target_os = "windows"))]
     #[test]

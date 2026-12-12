@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -137,23 +137,45 @@ fn parse(mut args: impl Iterator<Item = OsString>, private: bool) -> Result<Opti
     Ok(opts)
 }
 
-fn configured_rust_names() -> bool {
-    dirs::data_local_dir()
-        .and_then(|dir| fs::read(dir.join("disk-cleaner/scan.json")).ok())
+fn data_dir() -> Result<PathBuf> {
+    #[cfg(windows)]
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(dirs::data_local_dir);
+    #[cfg(not(windows))]
+    let base = dirs::data_local_dir();
+    let base = base.ok_or("Cannot locate local application data.")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // sudo can preserve HOME. Don't create a root-owned key in a user's profile.
+        if unsafe { libc::geteuid() } == 0
+            && base
+                .ancestors()
+                .find_map(|p| p.metadata().ok())
+                .is_some_and(|m| m.uid() != 0)
+        {
+            return Err("Run without sudo or use a separate root profile for scan IDs.");
+        }
+    }
+    Ok(base.join("disk-cleaner"))
+}
+
+fn configured_rust_names(dir: &Path) -> bool {
+    fs::read(dir.join("scan.json"))
+        .ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
         .is_some_and(|config| config["rust_names"] == true)
 }
 
 // Create once, without replacing a key another process has just initialized.
 // Never regenerate a damaged key silently or fall back to unkeyed path hashes.
-fn local_key() -> io::Result<[u8; 32]> {
-    let dir = dirs::data_local_dir()
-        .ok_or(io::ErrorKind::NotFound)?
-        .join("disk-cleaner");
+fn local_key(dir: &Path) -> io::Result<[u8; 32]> {
     let path = dir.join("scan-id.key");
     if !path.try_exists()? {
-        fs::create_dir_all(&dir)?;
-        let mut file = tempfile::NamedTempFile::new_in(&dir)?;
+        fs::create_dir_all(dir)?;
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
         let mut bytes = [0; 32];
         getrandom::fill(&mut bytes).map_err(|_| io::ErrorKind::Other)?;
         file.write_all(&bytes)?;
@@ -169,8 +191,8 @@ fn local_key() -> io::Result<[u8; 32]> {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        if meta.permissions().mode() & 0o077 != 0 {
+        use std::os::unix::fs::MetadataExt;
+        if meta.mode() & 0o077 != 0 || meta.uid() != unsafe { libc::geteuid() } {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
     }
@@ -182,8 +204,8 @@ fn local_key() -> io::Result<[u8; 32]> {
 struct Ids([u8; 32]);
 
 impl Ids {
-    fn new(root: &Path) -> Result<Self> {
-        let secret = local_key().map_err(|_| "Cannot access the private scan ID key.")?;
+    fn new(root: &Path, dir: &Path) -> Result<Self> {
+        let secret = local_key(dir).map_err(|_| "Cannot access disk-cleaner/scan-id.key in local application data. Check its owner and private permissions.")?;
         Ok(Self(
             *blake3::keyed_hash(&secret, root.as_os_str().as_encoded_bytes()).as_bytes(),
         ))
@@ -214,11 +236,23 @@ fn has_cargo_manifest(node: &FileNode) -> bool {
 // A checkout can itself be called "build", "dist" or even "target".
 // Look for candidates inside such projects instead of suggesting the whole tree.
 fn is_project_root(node: &FileNode) -> bool {
+    has_build_manifest(node) || node.children().iter().any(|child| child.name() == ".git")
+}
+
+fn has_build_manifest(node: &FileNode) -> bool {
     node.children().iter().any(|child| {
-        matches!(
-            child.name(),
-            ".git" | "Cargo.toml" | "package.json" | "pyproject.toml" | "go.mod"
-        )
+        !child.is_dir()
+            && matches!(
+                child.name(),
+                "Cargo.toml"
+                    | "package.json"
+                    | "pyproject.toml"
+                    | "go.mod"
+                    | "pom.xml"
+                    | "build.gradle"
+                    | "build.gradle.kts"
+                    | "CMakeLists.txt"
+            )
     })
 }
 
@@ -231,11 +265,16 @@ fn collect<'a>(
 ) -> usize {
     let mut matches = 0;
     let mut cargo = None;
+    let mut project = None;
     for child in node.children() {
         if mode == Mode::Candidates && !child.is_dir() {
             continue;
         }
         path.push(child.name());
+        if mode == Mode::Candidates && labels::installed_tree(path) {
+            path.pop();
+            continue;
+        }
         let rust_target = mode != Mode::Files
             && child.is_dir()
             && (child.name() == "target" || child.name().starts_with("target-"))
@@ -247,7 +286,19 @@ fn collect<'a>(
             Mode::Candidates if rust_target => true,
             Mode::Candidates => match labels::folder(path) {
                 Some(hint) if !hint.review => false,
-                Some(_) if !is_project_root(child) => true,
+                Some(_) if child.name() == "node_modules" => {
+                    node.children()
+                        .iter()
+                        .any(|c| !c.is_dir() && c.name() == "package.json")
+                        && !is_project_root(child)
+                }
+                Some(_)
+                    if !is_project_root(child)
+                        && (!matches!(child.name(), "build" | "dist" | "target")
+                            || *project.get_or_insert_with(|| has_build_manifest(node))) =>
+                {
+                    true
+                }
                 _ => {
                     matches += collect(child, path, mode, limit, top);
                     false
@@ -322,7 +373,8 @@ impl Scan {
         #[cfg(windows)]
         let root = crate::dunce_simplified(&root);
         fs::read_dir(&root).map_err(|_| "Cannot read the scan directory.")?;
-        let ids = Ids::new(&root)?;
+        let dir = data_dir()?;
+        let ids = Ids::new(&root, &dir)?;
         let progress = Arc::new(scanner::ScanProgress::default());
         let tree = scanner::scan_directory(&root, progress.clone());
         Ok(Self {
@@ -330,7 +382,7 @@ impl Scan {
             ids,
             tree,
             read_errors: progress.read_errors.load(Ordering::Relaxed),
-            rust_names: !opts.private && configured_rust_names(),
+            rust_names: !opts.private && configured_rust_names(&dir),
         })
     }
 }
@@ -345,13 +397,17 @@ fn report(scan: &Scan, opts: &Options) -> Result<String> {
         None => &scan.tree,
     };
     let mut top = Top::new();
-    let matches = collect(
-        scope,
-        &mut path,
-        opts.mode,
-        opts.limit.unwrap_or(20),
-        &mut top,
-    );
+    let matches = if opts.mode == Mode::Candidates && path.ancestors().any(labels::installed_tree) {
+        0
+    } else {
+        collect(
+            scope,
+            &mut path,
+            opts.mode,
+            opts.limit.unwrap_or(20),
+            &mut top,
+        )
+    };
 
     let mut found = HashSet::new();
     let mut items = Vec::new();
@@ -429,34 +485,37 @@ fn report(scan: &Scan, opts: &Options) -> Result<String> {
     }
 }
 
-fn execute(mut opts: Options) -> Result<i32> {
-    let scan = Scan::open(&opts)?;
-    let session = opts.session;
-    let private = opts.private;
-    let mut out = io::stdout().lock();
-    loop {
-        let output = report(&scan, &opts)?;
-        if let Err(err) = out.write_all(output.as_bytes()).and_then(|()| out.flush()) {
-            return Ok(i32::from(err.kind() != io::ErrorKind::BrokenPipe));
-        }
-        if !session {
-            return Ok(0);
-        }
-        let mut line = String::new();
-        if io::stdin()
-            .read_line(&mut line)
-            .map_err(|_| "Cannot read session input.")?
-            == 0
-        {
-            return Ok(0);
-        }
-        // Start fresh so disclosure options never carry over to another query.
-        opts = parse(line.split_ascii_whitespace().map(OsString::from), private)?;
-        if opts.path.is_some() || opts.session {
-            return Err("Session queries accept flags for the current scan only.");
-        }
-        opts.json = true;
+fn session_query(scan: &Scan, line: &str, private: bool) -> Result<String> {
+    // Start fresh so disclosure options never carry over to another query.
+    let mut opts = parse(line.split_ascii_whitespace().map(OsString::from), private)?;
+    if opts.path.is_some() || opts.session {
+        return Err("Session queries accept flags for the current scan only.");
     }
+    opts.json = true;
+    report(scan, &opts)
+}
+
+fn execute(opts: Options) -> Result<i32> {
+    let scan = Scan::open(&opts)?;
+    let mut out = io::stdout().lock();
+    let mut send = |data: &str| out.write_all(data.as_bytes()).and_then(|()| out.flush());
+    if let Err(err) = send(&report(&scan, &opts)?) {
+        return Ok(i32::from(err.kind() != io::ErrorKind::BrokenPipe));
+    }
+    if opts.session {
+        for line in io::stdin().lock().lines() {
+            let line = line.map_err(|_| "Cannot read session input.")?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            let output = session_query(&scan, &line, opts.private)
+                .unwrap_or_else(|error| format!("{}\n", json!({"error": error})));
+            if let Err(err) = send(&output) {
+                return Ok(i32::from(err.kind() != io::ErrorKind::BrokenPipe));
+            }
+        }
+    }
+    Ok(0)
 }
 
 pub(super) fn run(args: impl Iterator<Item = OsString>) -> i32 {

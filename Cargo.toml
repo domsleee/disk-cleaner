@@ -2,11 +2,13 @@
 name = "disk-cleaner"
 version = "0.6.0"
 edition = "2024"
+rust-version = "1.92"
 default-run = "disk-cleaner"
 
 [features]
 default = []
 internal-tools = []
+windows-console = []
 
 [dependencies]
 eframe = { version = "0.34", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }

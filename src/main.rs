@@ -1,4 +1,7 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(
+    all(windows, not(debug_assertions), not(feature = "windows-console")),
+    windows_subsystem = "windows"
+)]
 
 mod background_query;
 mod cli;
@@ -323,7 +326,7 @@ fn relaunch_elevated(_scan_path: &std::path::Path) -> Result<(), String> {
 fn main() -> eframe::Result {
     // The Windows release uses the GUI subsystem. Reuse a calling terminal
     // for commands without creating a console for normal desktop launches.
-    #[cfg(all(windows, not(debug_assertions)))]
+    #[cfg(all(windows, not(debug_assertions), not(feature = "windows-console")))]
     if std::env::args_os()
         .nth(1)
         .is_some_and(|s| s == "scan" || s == "--help" || s == "-h")

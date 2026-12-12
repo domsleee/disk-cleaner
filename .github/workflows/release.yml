@@ -52,6 +52,21 @@ jobs:
           name: disk-cleaner-${{ matrix.name }}
           path: target/${{ matrix.target }}/release-dist/disk-cleaner${{ runner.os == 'Windows' && '.exe' || '' }}
 
+      # Preserve the desktop executable above. Shells need the console subsystem
+      # to wait for completion and forward input and exit status reliably.
+      - name: Build Windows console executable
+        if: runner.os == 'Windows'
+        run: cargo build --locked --profile release-dist --target ${{ matrix.target }} --features windows-console --bin disk-cleaner
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+
+      - uses: actions/upload-artifact@v6
+        if: runner.os == 'Windows'
+        with:
+          name: disk-cleaner-windows-cli
+          path: target/${{ matrix.target }}/release-dist/disk-cleaner.exe
+          if-no-files-found: error
+
   package:
     needs: build
     runs-on: macos-latest
@@ -159,7 +174,8 @@ jobs:
       - name: Package Windows
         run: |
           cd artifacts/disk-cleaner-windows-x86_64
-          zip "../../Disk-Cleaner-windows-x86_64.zip" disk-cleaner.exe
+          mv ../disk-cleaner-windows-cli cli
+          zip "../../Disk-Cleaner-windows-x86_64.zip" disk-cleaner.exe cli/disk-cleaner.exe
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3

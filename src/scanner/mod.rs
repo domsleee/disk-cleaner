@@ -14,9 +14,7 @@ use std::collections::HashSet;
 #[cfg(target_os = "windows")]
 use std::io;
 use std::path::{Path, PathBuf};
-#[cfg(any(not(target_os = "macos"), test))]
-use std::sync::atomic::Ordering;
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 #[cfg(all(unix, test))]
@@ -278,9 +276,12 @@ impl Default for InodeSet {
     }
 }
 
+#[derive(Default)]
 pub struct ScanProgress {
     pub file_count: AtomicU64,
     pub total_size: AtomicU64,
+    /// Failed reads that may leave the tree incomplete, excluding successful retries.
+    pub read_errors: AtomicU64,
     pub fallback_count: AtomicU64,
     pub access_denied_fallback_count: AtomicU64,
     pub bulk_scan_fallback_count: AtomicU64,
@@ -376,6 +377,7 @@ impl ScanProgress {
 
     #[cfg(target_os = "windows")]
     pub(crate) fn record_windows_mft_parse_errors(&self, count: u64, path: &Path, err: &io::Error) {
+        self.read_errors.fetch_add(count, Ordering::Relaxed);
         self.fallback_count.fetch_add(count, Ordering::Relaxed);
         self.bulk_scan_fallback_count
             .fetch_add(count, Ordering::Relaxed);
@@ -385,6 +387,7 @@ impl ScanProgress {
 
     #[cfg(target_os = "windows")]
     pub(crate) fn record_windows_mft_blocked_dir(&self, path: &Path) {
+        self.read_errors.fetch_add(1, Ordering::Relaxed);
         let err = io::Error::from(io::ErrorKind::PermissionDenied);
         self.fallback_count.fetch_add(1, Ordering::Relaxed);
         self.access_denied_fallback_count
@@ -551,6 +554,7 @@ fn scan_directory_inner(
             .map(|c| unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY) })
             .unwrap_or(-1);
         if root_fd < 0 {
+            progress.read_errors.fetch_add(1, Ordering::Relaxed);
             FileNode::Dir(Box::new(DirNode {
                 name: root_name,
                 size: 0,
@@ -704,6 +708,7 @@ fn walk_dir(dir: &Path, progress: &Arc<ScanProgress>, skip: &Arc<HashSet<PathBuf
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(_) => {
+            progress.read_errors.fetch_add(1, Ordering::Relaxed);
             return FileNode::Dir(Box::new(DirNode {
                 name: dir_name,
                 size: 0,
@@ -715,7 +720,12 @@ fn walk_dir(dir: &Path, progress: &Arc<ScanProgress>, skip: &Arc<HashSet<PathBuf
     };
 
     // Collect entries eagerly so rayon gets full workload visibility.
-    let dir_entries: Vec<_> = entries.filter_map(|e| e.ok()).collect();
+    let count_error = |_: &std::io::Error| {
+        progress.read_errors.fetch_add(1, Ordering::Relaxed);
+    };
+    let dir_entries: Vec<_> = entries
+        .filter_map(|e| e.inspect_err(count_error).ok())
+        .collect();
 
     let mut children: Vec<FileNode> = Vec::with_capacity(dir_entries.len());
     let mut subdirs: Vec<PathBuf> = Vec::new();
@@ -724,7 +734,7 @@ fn walk_dir(dir: &Path, progress: &Arc<ScanProgress>, skip: &Arc<HashSet<PathBuf
         if progress.cancelled.load(Ordering::Relaxed) {
             break;
         }
-        let ft = match entry.file_type() {
+        let ft = match entry.file_type().inspect_err(count_error) {
             Ok(ft) => ft,
             Err(_) => continue,
         };
@@ -735,7 +745,7 @@ fn walk_dir(dir: &Path, progress: &Arc<ScanProgress>, skip: &Arc<HashSet<PathBuf
                 subdirs.push(path);
             }
         } else if ft.is_file() {
-            let metadata = match entry.metadata() {
+            let metadata = match entry.metadata().inspect_err(count_error) {
                 Ok(m) => m,
                 Err(_) => continue,
             };
@@ -799,18 +809,7 @@ mod tests {
     }
 
     fn new_progress() -> Arc<ScanProgress> {
-        Arc::new(ScanProgress {
-            file_count: AtomicU64::new(0),
-            total_size: AtomicU64::new(0),
-            fallback_count: AtomicU64::new(0),
-            access_denied_fallback_count: AtomicU64::new(0),
-            bulk_scan_fallback_count: AtomicU64::new(0),
-            fallback_details: Mutex::new(Vec::new()),
-            cancelled: AtomicBool::new(false),
-            seen_inodes: Default::default(),
-            mft_used: AtomicBool::new(false),
-            mft_elevation_hint: AtomicBool::new(false),
-        })
+        Arc::new(ScanProgress::default())
     }
 
     /// On-disk allocation size via `FILE_STANDARD_INFO` — the reference

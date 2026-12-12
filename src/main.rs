@@ -546,18 +546,7 @@ impl Default for App {
             pending_tree_edits: Vec::new(),
             scanning: false,
             scan_path,
-            scan_progress: Arc::new(ScanProgress {
-                file_count: 0.into(),
-                total_size: 0.into(),
-                fallback_count: 0.into(),
-                access_denied_fallback_count: 0.into(),
-                bulk_scan_fallback_count: 0.into(),
-                fallback_details: std::sync::Mutex::new(Vec::new()),
-                cancelled: false.into(),
-                seen_inodes: Default::default(),
-                mft_used: false.into(),
-                mft_elevation_hint: false.into(),
-            }),
+            scan_progress: Arc::new(ScanProgress::default()),
             receiver: None,
             error: None,
             confirm_delete: None,
@@ -675,18 +664,7 @@ impl App {
         self.refresh_disk_info();
         self.scan_is_volume = self.volumes.iter().any(|v| v.path == path);
 
-        let progress = Arc::new(ScanProgress {
-            file_count: 0.into(),
-            total_size: 0.into(),
-            fallback_count: 0.into(),
-            access_denied_fallback_count: 0.into(),
-            bulk_scan_fallback_count: 0.into(),
-            fallback_details: std::sync::Mutex::new(Vec::new()),
-            cancelled: false.into(),
-            seen_inodes: Default::default(),
-            mft_used: false.into(),
-            mft_elevation_hint: false.into(),
-        });
+        let progress = Arc::new(ScanProgress::default());
         self.scan_progress = progress.clone();
 
         let (tx, rx) = mpsc::channel();

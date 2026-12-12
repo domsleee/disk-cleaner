@@ -2066,19 +2066,7 @@ mod tests {
     }
 
     fn test_progress() -> super::super::ScanProgress {
-        use std::sync::atomic::{AtomicBool, AtomicU64};
-        super::super::ScanProgress {
-            file_count: AtomicU64::new(0),
-            total_size: AtomicU64::new(0),
-            fallback_count: AtomicU64::new(0),
-            access_denied_fallback_count: AtomicU64::new(0),
-            bulk_scan_fallback_count: AtomicU64::new(0),
-            fallback_details: std::sync::Mutex::new(Vec::new()),
-            cancelled: AtomicBool::new(false),
-            seen_inodes: Default::default(),
-            mft_used: AtomicBool::new(false),
-            mft_elevation_hint: AtomicBool::new(false),
-        }
+        super::super::ScanProgress::default()
     }
 
     fn count_marked(node: &FileNode) -> usize {

@@ -12,7 +12,7 @@ use disk_cleaner::categories;
 use disk_cleaner::scanner::{self, ScanProgress};
 use disk_cleaner::tree;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -58,18 +58,7 @@ fn bench_startup() {
 
         // Simulate what App::default() does (minus icon_cache which needs a GPU context)
         let _volumes = scanner::list_volumes();
-        let _progress = Arc::new(ScanProgress {
-            file_count: AtomicU64::new(0),
-            total_size: AtomicU64::new(0),
-            fallback_count: AtomicU64::new(0),
-            access_denied_fallback_count: AtomicU64::new(0),
-            bulk_scan_fallback_count: AtomicU64::new(0),
-            fallback_details: std::sync::Mutex::new(Vec::new()),
-            cancelled: AtomicBool::new(false),
-            seen_inodes: Default::default(),
-            mft_used: AtomicBool::new(false),
-            mft_elevation_hint: AtomicBool::new(false),
-        });
+        let _progress = Arc::new(ScanProgress::default());
 
         let elapsed = start.elapsed();
         times.push(elapsed);
@@ -99,18 +88,7 @@ fn bench_frame_time(scan_path: &Path) {
     eprintln!("--- Frame Time During Scan ---");
     eprintln!("  Scanning: {}", scan_path.display());
 
-    let progress = Arc::new(ScanProgress {
-        file_count: AtomicU64::new(0),
-        total_size: AtomicU64::new(0),
-        fallback_count: AtomicU64::new(0),
-        access_denied_fallback_count: AtomicU64::new(0),
-        bulk_scan_fallback_count: AtomicU64::new(0),
-        fallback_details: std::sync::Mutex::new(Vec::new()),
-        cancelled: AtomicBool::new(false),
-        seen_inodes: Default::default(),
-        mft_used: AtomicBool::new(false),
-        mft_elevation_hint: AtomicBool::new(false),
-    });
+    let progress = Arc::new(ScanProgress::default());
 
     let (tx, rx) = mpsc::channel();
     let p = progress.clone();

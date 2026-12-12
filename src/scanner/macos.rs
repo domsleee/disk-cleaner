@@ -192,7 +192,11 @@ pub fn walk_dir_bulk(
                 )
             };
 
-            if count <= 0 {
+            if count < 0 {
+                progress.read_errors.fetch_add(1, Ordering::Relaxed);
+                break;
+            }
+            if count == 0 {
                 break;
             }
 
@@ -223,6 +227,7 @@ pub fn walk_dir_bulk(
                 // Safety: getattrlistbulk guarantees entries are 4-byte
                 // aligned and fit within `count` entries in the buffer.
                 if offset + 44 > BUF_SIZE {
+                    progress.read_errors.fetch_add(1, Ordering::Relaxed);
                     break;
                 }
 
@@ -232,6 +237,7 @@ pub fn walk_dir_bulk(
                     // typed derefs would be UB for the i64 field.
                     let entry_len = base.cast::<u32>().read_unaligned() as usize;
                     if entry_len == 0 || offset + entry_len > BUF_SIZE {
+                        progress.read_errors.fetch_add(1, Ordering::Relaxed);
                         break;
                     }
 
@@ -249,6 +255,7 @@ pub fn walk_dir_bulk(
                     let name_end =
                         (name_ptr as usize).wrapping_sub(buf.as_ptr() as usize) + name_bytelen;
                     if name_bytelen == 0 || name_end > offset + entry_len {
+                        progress.read_errors.fetch_add(1, Ordering::Relaxed);
                         offset += entry_len;
                         continue;
                     }
@@ -345,6 +352,7 @@ pub fn walk_dir_bulk(
             .map(|c| unsafe { libc::openat(dirfd, c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY) })
             .unwrap_or(-1);
         if child_fd < 0 {
+            progress.read_errors.fetch_add(1, Ordering::Relaxed);
             return Some(FileNode::Dir(Box::new(DirNode {
                 name,
                 size: 0,

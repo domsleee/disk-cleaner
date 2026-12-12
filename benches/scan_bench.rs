@@ -19,7 +19,7 @@ use std::alloc::{GlobalAlloc, Layout};
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 // ---------------------------------------------------------------------------
@@ -80,18 +80,7 @@ fn reset_tracking() {
 // ---------------------------------------------------------------------------
 
 fn new_progress() -> Arc<ScanProgress> {
-    Arc::new(ScanProgress {
-        file_count: AtomicU64::new(0),
-        total_size: AtomicU64::new(0),
-        fallback_count: AtomicU64::new(0),
-        access_denied_fallback_count: AtomicU64::new(0),
-        bulk_scan_fallback_count: AtomicU64::new(0),
-        fallback_details: std::sync::Mutex::new(Vec::new()),
-        cancelled: AtomicBool::new(false),
-        seen_inodes: Default::default(),
-        mft_used: AtomicBool::new(false),
-        mft_elevation_hint: AtomicBool::new(false),
-    })
+    Arc::new(ScanProgress::default())
 }
 
 fn count_nodes(node: &FileNode) -> usize {

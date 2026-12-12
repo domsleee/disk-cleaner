@@ -27,18 +27,7 @@ fn create_file(dir: &std::path::Path, name: &str, size: usize) -> std::path::Pat
 
 /// Helper: build a ScanProgress with default values.
 fn progress() -> Arc<ScanProgress> {
-    Arc::new(ScanProgress {
-        file_count: std::sync::atomic::AtomicU64::new(0),
-        total_size: std::sync::atomic::AtomicU64::new(0),
-        fallback_count: std::sync::atomic::AtomicU64::new(0),
-        access_denied_fallback_count: std::sync::atomic::AtomicU64::new(0),
-        bulk_scan_fallback_count: std::sync::atomic::AtomicU64::new(0),
-        fallback_details: std::sync::Mutex::new(Vec::new()),
-        cancelled: std::sync::atomic::AtomicBool::new(false),
-        seen_inodes: Default::default(),
-        mft_used: std::sync::atomic::AtomicBool::new(false),
-        mft_elevation_hint: std::sync::atomic::AtomicBool::new(false),
-    })
+    Arc::new(ScanProgress::default())
 }
 
 /// Helper: scan a temp directory and return the tree root.
